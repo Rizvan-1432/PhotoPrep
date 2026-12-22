@@ -268,16 +268,17 @@ final class ImageProcessor {
         var dim = CGFloat(max(100, settings.maxDim))
 
         while dim >= 160 {
-            let prepared = scaleImage(image, targetMaxDim: dim, sharpen: settings.enhance).settingProperties([:])
+            let doSharpen = settings.enhance && (settings.backgroundMode != .transparent)
+            let prepared = scaleImage(image, targetMaxDim: dim, sharpen: doSharpen).settingProperties([:])
             let w = Int(round(prepared.extent.width))
             let h = Int(round(prepared.extent.height))
 
             if fmt == .png {
+                // PNG is lossless: keep full requested resolution (maxDim) so quality is never crushed to tiny thumbnails
                 if let d = ctx.pngRepresentation(of: prepared, format: .RGBA8, colorSpace: srgb, options: [:]) {
-                    if d.count <= maxBytes || dim <= 220 { return (d, w, h) }
+                    return (d, w, h)
                 }
-                dim -= 80
-                continue
+                return nil
             }
 
             func encodeAt(_ q: Double) -> Data? {
@@ -348,7 +349,6 @@ final class ImageProcessor {
         let needMask = (settings.backgroundMode != .keep)
 
         if let customTL = customNormCropTopLeft {
-            // Convert top-left normalized [0..1] to CoreImage bottom-left normalized
             let ciNorm = CGRect(
                 x: max(0, min(1, customTL.origin.x)),
                 y: max(0, min(1, 1.0 - customTL.origin.y - customTL.height)),
@@ -356,29 +356,58 @@ final class ImageProcessor {
                 height: max(0.05, min(1, customTL.height))
             )
             work = cropWithPad(work, normBox: ciNorm, marginPercent: 0)
-            if needMask, let fg = analyzeForeground(ciImage: work, needMask: true) {
-                work = applyBackground(work, mask: fg.maskImage, mode: settings.backgroundMode)
+            let maskImg = needMask ? analyzeForeground(ciImage: work, needMask: true)?.maskImage : nil
+            if settings.enhance {
+                work = enhanceFullRes(work, preserveAlpha: false)
+            }
+            if needMask {
+                work = applyBackground(work, mask: maskImg, mode: settings.backgroundMode)
             }
         } else if settings.autoCrop || needMask {
             if let fg = analyzeForeground(ciImage: work, needMask: needMask) {
-                if needMask {
-                    work = applyBackground(work, mask: fg.maskImage, mode: settings.backgroundMode)
-                }
+                let pad = (settings.canvasAspect == .original) ? settings.marginPercent : 0.5
+                var croppedMask = fg.maskImage
                 if settings.autoCrop {
-                    let pad = (settings.canvasAspect == .original) ? settings.marginPercent : 0.5
-                    work = cropWithPad(work, normBox: fg.normBox, marginPercent: pad)
-                    // Second pass if large empty margin remains
+                    let ext = work.extent
+                    let p = CGFloat(pad / 100.0)
+                    let px = fg.normBox.width * p
+                    let py = fg.normBox.height * p
+                    let x0 = max(0.0, fg.normBox.minX - px)
+                    let y0 = max(0.0, fg.normBox.minY - py)
+                    let x1 = min(1.0, fg.normBox.maxX + px)
+                    let y1 = min(1.0, fg.normBox.maxY + py)
+                    let r = CGRect(
+                        x: ext.origin.x + x0 * ext.width,
+                        y: ext.origin.y + y0 * ext.height,
+                        width: (x1 - x0) * ext.width,
+                        height: (y1 - y0) * ext.height
+                    ).integral
+                    if r.width > 30 && r.height > 30 {
+                        work = work.cropped(to: r)
+                            .transformed(by: CGAffineTransform(translationX: -r.origin.x, y: -r.origin.y))
+                        if let m = croppedMask {
+                            croppedMask = m.cropped(to: r)
+                                .transformed(by: CGAffineTransform(translationX: -r.origin.x, y: -r.origin.y))
+                        }
+                    }
+                    // Second pass if large empty margin remains (when keeping background)
                     if settings.backgroundMode == .keep, let fg2 = analyzeForeground(ciImage: work, needMask: false) {
                         if fg2.normBox.width < 0.78 || fg2.normBox.height < 0.78 {
                             work = cropWithPad(work, normBox: fg2.normBox, marginPercent: pad)
                         }
                     }
                 }
+                if settings.enhance {
+                    work = enhanceFullRes(work, preserveAlpha: false)
+                }
+                if needMask {
+                    work = applyBackground(work, mask: croppedMask, mode: settings.backgroundMode)
+                }
+            } else if settings.enhance {
+                work = enhanceFullRes(work, preserveAlpha: false)
             }
-        }
-
-        if settings.enhance {
-            work = enhanceFullRes(work, preserveAlpha: settings.backgroundMode == .transparent)
+        } else if settings.enhance {
+            work = enhanceFullRes(work, preserveAlpha: false)
         }
 
         if settings.canvasAspect != .original {
