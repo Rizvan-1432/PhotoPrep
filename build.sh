@@ -17,10 +17,6 @@ if [ -f "$DIR/icon_1024.png" ]; then
   done
   iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
   rm -rf "$ICONSET"
-elif [ -f "$DIR/make_icon.swift" ]; then
-  swift "$DIR/make_icon.swift"
-  iconutil -c icns /tmp/PhotoPrep.iconset -o "$APP/Contents/Resources/AppIcon.icns"
-  rm -rf /tmp/PhotoPrep.iconset
 fi
 
 swiftc -O -swift-version 5 \
@@ -31,9 +27,12 @@ swiftc -O -swift-version 5 \
   -framework CoreVideo \
   -framework ImageIO \
   -framework UniformTypeIdentifiers \
-  "$DIR/main.swift" \
+  "$DIR/Sources/Models.swift" \
+  "$DIR/Sources/ImageProcessor.swift" \
+  "$DIR/Sources/PreviewEditor.swift" \
+  "$DIR/Sources/main.swift" \
   -o "$APP/Contents/MacOS/PhotoPrep"
 
 codesign --force --deep --sign - "$APP"
 touch "$APP"
-echo "Installed: $APP"
+echo "Installed PhotoPrep 2.0: $APP"
